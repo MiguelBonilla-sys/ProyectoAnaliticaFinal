@@ -1,0 +1,12 @@
+.agents/
+.claude/
+graphify-out/
+"Facturas para proyectode analítica/"
+data/
+src/actividadfinal/__pycache__/
+*.pyc
+.env
+node_modules/
+package-lock.json
+skills-lock.json
+.sqlite
