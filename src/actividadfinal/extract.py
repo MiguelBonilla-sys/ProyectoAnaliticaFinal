@@ -25,12 +25,13 @@ Customer name always extracted from filename (100 % reliable).
 """
 import re
 import os
+import warnings
 from pathlib import Path
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from tqdm import tqdm
 import pandas as pd
 import pdfplumber
-from .config import RAW_PARQUET
+from .config import RAW_PARQUET, USE_AI_EXTRACTION, HF_API_TOKEN, AI_EXTRACTION_WORKERS
 
 
 _ROWID_PAT   = re.compile(r"#\s*(\d+)")
@@ -153,11 +154,11 @@ def _extract_address(lines: list[str], customer_name: str) -> tuple:
         return None, city, state, country
 
 
-def extract_one(path: Path) -> dict:
+def _extract_one_regex(path: Path) -> dict:
+    """Regex-based extraction (original logic). Always returns a dict."""
     rec: dict = {"source_file": path.name, "error": None}
 
-    # Customer name from filename — always reliable
-    stem = path.stem  # "invoice_Aaron Bergman_36258"
+    stem = path.stem
     parts = stem.split("_", 2)
     filename_customer = parts[1] if len(parts) >= 2 else None
 
@@ -170,7 +171,6 @@ def extract_one(path: Path) -> dict:
 
     lines = text.split("\n")
 
-    # --- Scalar fields ---
     m = _ROWID_PAT.search(text)
     rec["row_id"] = int(m.group(1)) if m else None
 
@@ -207,7 +207,6 @@ def extract_one(path: Path) -> dict:
     m = _ORDERID_PAT.search(text)
     rec["order_id"] = m.group(1).strip() if m else None
 
-    # --- Customer name (from filename) + address ---
     rec["customer_name"] = filename_customer
     postal, city, state, country = _extract_address(lines, filename_customer or "")
     rec["postal_code"] = postal
@@ -215,7 +214,6 @@ def extract_one(path: Path) -> dict:
     rec["state"]       = state
     rec["country"]     = country
 
-    # --- Item line (after "Item Quantity Rate Amount" header) ---
     rec.update(product_name=None, sub_category=None, category=None,
                product_id=None, quantity=None, unit_cost=None)
     try:
@@ -228,7 +226,6 @@ def extract_one(path: Path) -> dict:
                 rec["product_name"] = m.group(1).strip()
                 rec["quantity"]     = int(m.group(2))
                 rec["unit_cost"]    = _parse_num(m.group(3))
-                # Category line is the next non-empty line
                 for j in range(i + 1, min(i + 4, len(lines))):
                     mc = _CAT_PAT.match(lines[j].strip())
                     if mc:
@@ -243,21 +240,70 @@ def extract_one(path: Path) -> dict:
     return rec
 
 
-def run_extraction(paths: list[Path], workers: int | None = None) -> pd.DataFrame:
-    workers = workers or min(os.cpu_count() or 4, 8)
-    results, errors = [], 0
+def extract_one(path: Path) -> dict:
+    """Extract invoice data. Tries AI first, falls back to regex."""
+    stem = path.stem
+    parts = stem.split("_", 2)
+    filename_customer = parts[1] if len(parts) >= 2 else None
 
-    with ProcessPoolExecutor(max_workers=workers) as pool:
+    if USE_AI_EXTRACTION and HF_API_TOKEN:
+        try:
+            with pdfplumber.open(path) as pdf:
+                text = pdf.pages[0].extract_text() or ""
+        except Exception as e:
+            rec = {"source_file": path.name, "error": str(e), "_extracted_by": "regex"}
+            return rec
+
+        from .extract_ai import extract_one_ai
+        rec = extract_one_ai(text, path.name, filename_customer or "")
+        if rec is not None:
+            rec["_extracted_by"] = "ai"
+            return rec
+        warnings.warn(f"[extract] AI failed for {path.name}, falling back to regex")
+
+    rec = _extract_one_regex(path)
+    rec["_extracted_by"] = "regex"
+    return rec
+
+
+def _warmup_ollama() -> None:
+    """Load model into memory before spawning threads (cold start can take 30-60s)."""
+    try:
+        from .extract_ai import _ollama_available, _call_ollama
+        if not _ollama_available():
+            return
+        print("[extract] Warming up Ollama model (first load)...")
+        _call_ollama("Say OK")
+        print("[extract] Ollama ready.")
+    except Exception as e:
+        warnings.warn(f"[extract] Ollama warmup failed: {e}")
+
+
+def run_extraction(paths: list[Path], workers: int | None = None) -> pd.DataFrame:
+    workers = workers or min(AI_EXTRACTION_WORKERS, os.cpu_count() or 4)
+    results, errors, ai_count, regex_count = [], 0, 0, 0
+
+    if USE_AI_EXTRACTION:
+        _warmup_ollama()
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
         futures = {pool.submit(extract_one, p): p for p in paths}
         for fut in tqdm(as_completed(futures), total=len(futures), desc="Extracting"):
             rec = fut.result()
             if rec.get("error"):
                 errors += 1
                 print(f"  WARN {rec['source_file']}: {rec['error']}")
+            if rec.get("_extracted_by") == "ai":
+                ai_count += 1
+            else:
+                regex_count += 1
             results.append(rec)
 
     df = pd.DataFrame(results)
     RAW_PARQUET.parent.mkdir(parents=True, exist_ok=True)
     df.to_parquet(RAW_PARQUET, index=False)
-    print(f"[extract] {len(df)} rows, {errors} errors -> {RAW_PARQUET.name}")
+    print(
+        f"[extract] {len(df)} rows — AI: {ai_count}, regex: {regex_count}, errors: {errors}"
+        f" -> {RAW_PARQUET.name}"
+    )
     return df

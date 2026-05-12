@@ -18,6 +18,7 @@ def main():
     parser.add_argument("--all",          action="store_true", help="Ejecutar pipeline completo")
     parser.add_argument("--smoke",        action="store_true", help="Smoke test: extraer 5 PDFs")
     parser.add_argument("--force-sample", action="store_true", help="Regenerar sample aunque ya exista")
+    parser.add_argument("--no-ai",        action="store_true", help="Deshabilitar extracción IA (solo regex)")
 
     args = parser.parse_args()
 
@@ -25,17 +26,25 @@ def main():
         parser.print_help()
         sys.exit(0)
 
+    if args.no_ai:
+        import os
+        os.environ["USE_AI_EXTRACTION"] = "0"
+
     from src.actividadfinal.config import DATA_DIR
     DATA_DIR.mkdir(parents=True, exist_ok=True)
 
     if args.smoke:
         from src.actividadfinal.sampling import get_sample
-        from src.actividadfinal.extract import extract_one
+        from src.actividadfinal.extract import extract_one, _warmup_ollama
         import json
+        if not args.no_ai:
+            _warmup_ollama()
         paths = get_sample()[:5]
         print("\n=== SMOKE TEST: 5 PDFs ===")
         for p in paths:
             rec = extract_one(p)
+            extracted_by = rec.pop("_extracted_by", "regex")
+            print(f"[{extracted_by.upper()}] {p.name}")
             print(json.dumps({k: str(v) for k, v in (rec or {}).items()}, indent=2, ensure_ascii=False))
             print("---")
         return

@@ -23,4 +23,12 @@ SAMPLE_LIST = DATA_DIR / "sample_seed.txt"
 
 N_PRODUCT_THEMES = 10
 N_CUSTOMER_SEGMENTS = 4
-HF_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
+HF_EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
+
+HF_API_TOKEN = os.getenv("HF_API_TOKEN", "")
+HF_GENERATIVE_MODEL = os.getenv("HF_GENERATIVE_MODEL", "Qwen/Qwen2.5-7B-Instruct")
+USE_AI_EXTRACTION = os.getenv("USE_AI_EXTRACTION", "1") == "1"
+AI_EXTRACTION_WORKERS = int(os.getenv("AI_EXTRACTION_WORKERS", "1"))
+
+OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
+OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5:7b")

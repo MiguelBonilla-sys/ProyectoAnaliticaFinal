@@ -2,7 +2,7 @@ import numpy as np
 import pandas as pd
 from sklearn.cluster import KMeans
 from sklearn.feature_extraction.text import TfidfVectorizer
-from .config import CLEAN_PARQUET, N_PRODUCT_THEMES, HF_MODEL
+from .config import CLEAN_PARQUET, N_PRODUCT_THEMES, HF_EMBEDDING_MODEL
 
 
 def _label_cluster(cluster_products: list[str], top_n: int = 3) -> str:
@@ -24,8 +24,8 @@ def run_enrich(df: pd.DataFrame | None = None) -> pd.DataFrame:
         df = pd.read_parquet(CLEAN_PARQUET)
 
     from sentence_transformers import SentenceTransformer
-    print(f"[enrich] Loading HuggingFace model: {HF_MODEL}")
-    model = SentenceTransformer(HF_MODEL)
+    print(f"[enrich] Loading HuggingFace model: {HF_EMBEDDING_MODEL}")
+    model = SentenceTransformer(HF_EMBEDDING_MODEL)
 
     unique_products = df["product_name"].dropna().unique().tolist()
     print(f"[enrich] Encoding {len(unique_products)} unique product names...")
